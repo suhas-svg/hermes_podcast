@@ -44,6 +44,10 @@ config_schema:
     type: int
     default: 3
     description: "Lines synthesized in parallel. Higher values make the voice service throttle."
+  feed_base_url:
+    type: str
+    default: ""
+    description: "Public URL where you host <plugin data>/feeds/public, for private subscriber feeds (hermes podcast feed). Empty means feeds are off."
   ffmpeg_path:
     type: str
     default: ""

@@ -25,7 +25,8 @@ audio file you can play right in the chat.
 | Skill | `podcast:audio-overview`: how to read sources and write a script that sounds like two people talking |
 | Automation blueprint | `podcast:daily-briefing`: a morning news episode on topics you choose, delivered to your chat |
 | Slash command | `/podcast list`, `/podcast voices LOCALE`, `/podcast doctor` |
-| CLI | `hermes podcast list`, `hermes podcast play [ID]`, `hermes podcast voices [LOCALE]`, `hermes podcast doctor` |
+| CLI | `hermes podcast list`, `hermes podcast play [ID]`, `hermes podcast voices [LOCALE]`, `hermes podcast doctor`, `hermes podcast feed ...` |
+| Subscriber feeds | A private podcast feed per series (for example your daily briefing) that any podcast app can subscribe to, holding only the episodes you approve |
 
 | Tool | Does |
 | --- | --- |
@@ -77,6 +78,54 @@ hermes podcast doctor
 - Schedule `podcast:daily-briefing` with `/blueprint` for a news episode every
   morning.
 
+## Subscribe in a podcast app
+
+Episodes stay in your private library until you publish them to a feed. Each
+feed (a *series*, such as `daily`) gets its own private address that a podcast
+app can subscribe to.
+
+1. Choose where to host the feed folder `<HERMES_HOME>/plugin-data/podcast/feeds/public`.
+   Any static file host works: a web server you run, Tailscale Serve, or a
+   bucket you sync the folder to. Tell the plugin its public address:
+
+   ```bash
+   hermes config set plugins.entries.podcast.settings.feed_base_url https://example.com/podcast
+   ```
+
+2. Create the series and copy the Subscribe URL into your podcast app:
+
+   ```bash
+   hermes podcast feed create daily --title "Morning briefing" --keep 30
+   ```
+
+3. Publish an episode. Without `--yes` you get a preview of exactly what will
+   be copied to the public folder and nothing changes:
+
+   ```bash
+   hermes podcast list
+   hermes podcast feed publish daily 20261217-073000-morning-briefing        # preview
+   hermes podcast feed publish daily 20261217-073000-morning-briefing --yes  # publish
+   ```
+
+   Publishing the same episode again changes nothing, so a retried run never
+   adds a duplicate. Only the episode's MP3, title, description and duration
+   are copied; other episodes, transcripts and settings stay private. When a
+   feed is over its `--keep` limit, the oldest episode leaves the feed (it stays
+   in your library).
+
+4. Revoke the address when it leaks or you stop sharing it:
+
+   ```bash
+   hermes podcast feed revoke daily   # old URL stops working; prints a new one
+   hermes podcast feed delete daily   # remove the series and its public folder
+   ```
+
+Each feed lives under a random 32-character token. Anyone who has the URL can
+listen, the same as a private feed from a podcast host, and the feed asks
+directories not to list it (`itunes:block`). Turn off directory listing on your
+host; the plugin writes an empty `index.html` at the folder root for hosts that
+list folders by default. The same commands work in chat as `/podcast feed ...`.
+
 ## Settings
 
 Set under `plugins.entries.podcast.settings` in `config.yaml`, for example
@@ -92,6 +141,7 @@ Set under `plugins.entries.podcast.settings` in `config.yaml`, for example
 | `max_chars` | `24000` | Most spoken characters (about 25 minutes) |
 | `concurrency` | `3` | Lines synthesized in parallel |
 | `ffmpeg_path` | empty | ffmpeg to use; empty means find it on `PATH` |
+| `feed_base_url` | empty | Public address of the `feeds/public` folder; subscriber feeds are off while empty |
 
 Episodes are stored in the plugin's data folder
 (`<HERMES_HOME>/plugin-data/podcast/episodes/`), one folder per episode.

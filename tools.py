@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import episodes as store
+from . import feeds
 from .mix import MixError, find_ffmpeg, master
 from .script import DEFAULT_VOICES, ScriptError, parse_script
 from .synth import Synthesize, SynthError, list_voices, synthesize_lines
@@ -174,9 +175,11 @@ class PodcastTools:
                 return self._text_voices(parts[1] if len(parts) > 1 else "en")
             if command == "doctor":
                 return self._text_doctor()
+            if command == "feed":
+                return self.feed_text(**_slash_feed_args(parts[1:]))[1]
         except (SynthError, MixError) as exc:
             return f"Podcast Studio error: {exc}"
-        return ("Usage: /podcast [list|voices [locale]|doctor]\n"
+        return ("Usage: /podcast [list|voices [locale]|doctor|feed ...]\n"
                 "Ask Hermes to turn an article, PDF or your notes into an episode.")
 
     def _text_list(self) -> str:
@@ -206,10 +209,57 @@ class PodcastTools:
                 f"ffmpeg:   {ffmpeg or 'not found (episodes are joined without chime, pauses or chapters)'}\n"
                 f"episodes: {self._root() / 'episodes'}")
 
+    # ---------- subscriber feeds ----------
+
+    def feed_text(self, verb: str = "list", series: str = "", episode: str = "", title: str = "",
+                  keep: int = feeds.DEFAULT_KEEP, yes: bool = False) -> tuple[int, str]:
+        """Run one `feed` verb; returns (exit code, text for the user)."""
+        root, base = self._root(), str(self._get("feed_base_url", ""))
+        try:
+            if verb == "list":
+                rows = feeds.list_series(root, base)
+                if not rows:
+                    return 0, "No feeds yet. Create one: hermes podcast feed create SERIES"
+                return 0, "\n".join(f"  {r['series']}  {r['items']}/{r['keep']} episodes  {r['url'] or '(set feed_base_url)'}"
+                                    for r in rows)
+            if not series:
+                return 2, _FEED_USAGE
+            if verb == "create":
+                r = feeds.create(root, base, series, title, keep)
+                return 0, (f"Feed {r['series']!r} ({r['items']} episodes, keeps the newest {r['keep']}).\n"
+                           f"Subscribe URL: {r['url']}\n"
+                           f"Host the folder {root / 'feeds' / 'public'} at {base.rstrip('/')}/ . "
+                           "Anyone with this URL can listen; revoke it with `hermes podcast feed revoke "
+                           f"{series}`.")
+            if verb == "revoke":
+                r = feeds.revoke(root, base, series)
+                return 0, f"Old feed URL removed. New Subscribe URL: {r['url']} ({r['items']} episodes)"
+            if verb == "delete":
+                feeds.delete(root, series)
+                return 0, f"Feed {series!r} deleted; its public folder is gone."
+            if verb in ("preview", "publish") and episode:
+                if verb == "preview" or not yes:
+                    return 0, _preview_text(feeds.preview(root, base, series, episode))
+                r = feeds.publish(root, base, series, episode)
+                text = "Published." if r["published"] else r["note"]
+                if r.get("dropped"):
+                    text += f" Removed from the feed (over the limit): {', '.join(r['dropped'])}"
+                return 0, f"{text}\nFeed: {r['url']}"
+        except feeds.FeedError as exc:
+            return 1, f"Podcast Studio feed: {exc}"
+        return 2, _FEED_USAGE
+
     # ---------- hermes podcast ----------
 
     def cli(self, args: Any) -> int:
         command = getattr(args, "podcast_command", None) or "list"
+        if command == "feed":
+            rc, text = self.feed_text(getattr(args, "feed_command", None) or "list",
+                                      getattr(args, "series", "") or "", getattr(args, "episode", "") or "",
+                                      getattr(args, "title", "") or "",
+                                      getattr(args, "keep", feeds.DEFAULT_KEEP), bool(getattr(args, "yes", False)))
+            print(text)
+            return rc
         if command == "play":
             rows = store.list_episodes(self._root(), limit=50)
             ref = getattr(args, "episode", None)
@@ -225,10 +275,45 @@ class PodcastTools:
             print(self._text_voices(getattr(args, "locale", "en") or "en"))
             return 0
         if text is None:
-            print("Usage: hermes podcast <list|play [ID]|voices [LOCALE]|doctor>")
+            print("Usage: hermes podcast <list|play [ID]|voices [LOCALE]|doctor|feed ...>")
             return 2
         print(text())
         return 0
+
+
+_FEED_USAGE = ("Usage: feed list | create SERIES [--title T] [--keep N] | preview SERIES EPISODE | "
+               "publish SERIES EPISODE --yes | revoke SERIES | delete SERIES")
+
+
+def _preview_text(p: dict[str, Any]) -> str:
+    ep = p["episode"]
+    if p["already_published"]:
+        return f"{ep['title']} is already in {p['series']!r}; publishing it again changes nothing."
+    lines = [f"Preview: publish to {p['series']!r}",
+             f"  episode:  {ep['title']} ({ep['duration_text']}, {p['bytes'] // 1024} KB, id {ep['id']})",
+             f"  feed URL: {p['url']}",
+             "  only this episode's MP3, title, description and duration are copied to the public folder"]
+    if p["would_drop"]:
+        lines.append(f"  would drop (over the limit): {', '.join(p['would_drop'])}")
+    lines.append(f"Run again with --yes to publish: hermes podcast feed publish {p['series']} {ep['id']} --yes")
+    return "\n".join(lines)
+
+
+def _slash_feed_args(parts: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {"verb": parts[0].lower() if parts else "list"}
+    rest, i = [], 1
+    while i < len(parts):
+        if parts[i] == "--yes":
+            out["yes"] = True
+        elif parts[i] in ("--title", "--keep") and i + 1 < len(parts):
+            value = parts[i + 1]
+            out[parts[i][2:]] = value if parts[i] == "--title" else int(value) if value.isdigit() else feeds.DEFAULT_KEEP
+            i += 1
+        else:
+            rest.append(parts[i])
+        i += 1
+    out.update(zip(("series", "episode"), rest))
+    return out
 
 
 def _open(path: str) -> None:
@@ -248,3 +333,19 @@ def _setup_cli(subparser: Any) -> None:
     voices = subs.add_parser("voices", help="List host voices for a locale")
     voices.add_argument("locale", nargs="?", default="en")
     subs.add_parser("doctor", help="Check edge-tts and ffmpeg")
+    feed = subs.add_parser("feed", help="Private subscriber feeds of episodes you approve")
+    verbs = feed.add_subparsers(dest="feed_command")
+    verbs.add_parser("list", help="List feed series and their URLs")
+    create = verbs.add_parser("create", help="Create a series feed with a private, revocable URL")
+    create.add_argument("series")
+    create.add_argument("--title", default="")
+    create.add_argument("--keep", type=int, default=feeds.DEFAULT_KEEP, help="Newest episodes kept in the feed")
+    for verb, text in (("preview", "Show what publishing an episode would do"),
+                       ("publish", "Publish an episode (shows a preview unless --yes)")):
+        sub = verbs.add_parser(verb, help=text)
+        sub.add_argument("series")
+        sub.add_argument("episode", help="Episode id from `hermes podcast list`")
+        sub.add_argument("--yes", action="store_true", help="Publish without asking again")
+    for verb, text in (("revoke", "Kill the current URL and move the feed to a new one"),
+                       ("delete", "Delete the series and its public folder")):
+        verbs.add_parser(verb, help=text).add_argument("series")
